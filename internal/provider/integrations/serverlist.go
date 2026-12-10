@@ -166,6 +166,18 @@ func MergeServerListUIOwnedKeys(desired []byte, current map[string]interface{}, 
 			blocked = append(blocked, key)
 		}
 	}
+	// sshKey/password are always withheld by the read API. If one is stored
+	// but HCL sets none, the update would blank the group's SSH credentials.
+	var desiredCfg map[string]interface{}
+	if err := yaml.Unmarshal(desired, &desiredCfg); err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"sshKey", "password"} {
+		if redacted[key] && desiredCfg[key] == "" {
+			return nil, fmt.Errorf("refusing to update server group: it has a stored %s that Terraform would clear. Set the group's SSH credentials (`key` or `password`) in Terraform", key)
+		}
+	}
+
 	if len(blocked) > 0 {
 		return nil, fmt.Errorf("refusing to update server group: the current configuration has %s that the Adaptive Terraform read API returns redacted, and the update would remove them. Set them in Terraform, or upgrade Adaptive to a release where Terraform read returns server group access settings", strings.Join(blocked, ", "))
 	}

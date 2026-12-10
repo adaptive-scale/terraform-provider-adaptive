@@ -205,3 +205,17 @@ func TestMergeServerListUIOwnedKeys_LegacyServerAccess(t *testing.T) {
 		t.Fatalf("plain legacy servers must not block: %v", err)
 	}
 }
+
+func TestMergeServerListUIOwnedKeys_RefusesToClearStoredCredentials(t *testing.T) {
+	desired := []byte("version: \"1\"\nname: group\nuser: ec2-user\nsshKey: \"\"\npassword: \"\"\n")
+	if _, err := MergeServerListUIOwnedKeys(desired, nil, []string{"sshKey"}, nil); err == nil || !strings.Contains(err.Error(), "sshKey") {
+		t.Fatalf("expected refusal to clear stored sshKey, got %v", err)
+	}
+	withKey := []byte("version: \"1\"\nname: group\nsshKey: abc\npassword: \"\"\n")
+	if _, err := MergeServerListUIOwnedKeys(withKey, nil, []string{"sshKey"}, nil); err != nil {
+		t.Fatalf("HCL-set key must be allowed: %v", err)
+	}
+	if _, err := MergeServerListUIOwnedKeys(desired, nil, nil, nil); err != nil {
+		t.Fatalf("no stored credentials must be allowed: %v", err)
+	}
+}
