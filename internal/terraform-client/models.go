@@ -13,6 +13,17 @@ type UpdateResourceRequest struct {
 	Configuration   string   `json:"config"`
 	UserTags        []string `json:"userTags"`
 	DefaultCluster  string   `json:"defaultCluster,omitempty"`
+	// ExpectedConfig is the opaque, already base64-encoded revision token from
+	// ResourceState. Server groups reject config changes without it.
+	ExpectedConfig *string `json:"expectedConfig,omitempty"`
+}
+
+// ResourceState is the Terraform read view of a resource. Secret values are
+// stripped from Configuration and listed in RedactedKeys.
+type ResourceState struct {
+	ExpectedConfig string                 `json:"expectedConfig"`
+	Configuration  map[string]interface{} `json:"configuration"`
+	RedactedKeys   []string               `json:"redactedKeys"`
 }
 
 type CreateResourceResponse struct {

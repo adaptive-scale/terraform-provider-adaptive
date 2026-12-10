@@ -105,7 +105,7 @@ func resourceAdaptiveMongoAWSUpdate(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(fmt.Errorf("provider error, could not marshal: %w", err))
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "mongodb", config, []string{}, "")
+	_, err = client.UpdateResource(ctx, resourceID, "mongodb", config, []string{}, "", nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}

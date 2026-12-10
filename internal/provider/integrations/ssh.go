@@ -152,7 +152,7 @@ func resourceAdaptiveSSHUpdate(ctx context.Context, d *schema.ResourceData, m in
 		return diag.FromErr(err)
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "ssh", config, userTags, defaultCluster)
+	_, err = client.UpdateResource(ctx, resourceID, "ssh", config, userTags, defaultCluster, nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}
