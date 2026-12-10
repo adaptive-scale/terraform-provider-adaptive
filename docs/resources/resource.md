@@ -279,6 +279,8 @@ resource "adaptive_resource" "linux_servers" {
 }
 ```
 
+If someone adds a server to the group in the Adaptive UI (for example an IP manager), the next apply that changes the group stops with an error instead of silently removing it. Add that server to `ssh_targets`, or remove it in the UI, then apply again.
+
 ### Snowflake
 
 ```terraform

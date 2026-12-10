@@ -237,3 +237,54 @@ func TestMergeServerListUIOwnedKeys_RefusesToClearStoredCredentials(t *testing.T
 		t.Fatalf("no stored credentials must be allowed: %v", err)
 	}
 }
+
+// The Terraform read API returns targets as the stored YAML string.
+func TestMergeServerListUIOwnedKeys_PerTargetAccessFromYAMLString(t *testing.T) {
+	desired := []byte("version: \"1\"\nname: group\n")
+	current := map[string]interface{}{"targets": "- id: web-1\n  host: 10.0.0.1\n  users:\n    - u1\n"}
+	if _, err := MergeServerListUIOwnedKeys(desired, current, nil, nil); err == nil || !strings.Contains(err.Error(), "target has its own") {
+		t.Fatalf("expected per-target access error, got %v", err)
+	}
+	current = map[string]interface{}{"targets": "- id: web-1\n  host: 10.0.0.1\n  port: \"2222\"\n"}
+	if _, err := MergeServerListUIOwnedKeys(desired, current, nil, nil); err != nil {
+		t.Fatalf("plain targets must not block: %v", err)
+	}
+}
+
+func TestCheckServerListUnmanagedServers(t *testing.T) {
+	desired := []byte("version: \"1\"\ntargets: |\n  - id: web-1\n    host: 10.0.0.1\n    port: \"2222\"\n")
+	stored := "- id: web-1\n  host: 10.0.0.1\n  port: \"2222\"\n"
+	withExtra := stored + "- host: 10.9.9.9\n  port: \"22\"\n"
+
+	if err := CheckServerListUnmanagedServers(desired, map[string]interface{}{"targets": stored}, nil); err != nil {
+		t.Fatalf("matching servers must not block: %v", err)
+	}
+	err := CheckServerListUnmanagedServers(desired, map[string]interface{}{"targets": withExtra}, nil)
+	if err == nil || !strings.Contains(err.Error(), "10.9.9.9:22") {
+		t.Fatalf("expected unmanaged server error, got %v", err)
+	}
+	// A server Terraform applied before and HCL dropped is an intended removal.
+	if err := CheckServerListUnmanagedServers(desired, map[string]interface{}{"targets": withExtra}, []string{"10.9.9.9:22"}); err != nil {
+		t.Fatalf("removing a previously applied server must be allowed: %v", err)
+	}
+	// Converting legacy hosts to targets: user@host:port and bare hosts match.
+	legacy := map[string]interface{}{"hosts": "ubuntu@10.0.0.1:2222\n"}
+	if err := CheckServerListUnmanagedServers(desired, legacy, nil); err != nil {
+		t.Fatalf("converted host must match its target: %v", err)
+	}
+	legacy = map[string]interface{}{"hosts": "10.0.0.1:2222, Web.Example.com"}
+	if err := CheckServerListUnmanagedServers(desired, legacy, nil); err == nil || !strings.Contains(err.Error(), "web.example.com:22") {
+		t.Fatalf("expected unmanaged legacy host error, got %v", err)
+	}
+}
+
+func TestServerListAddressesFromSchemaValues(t *testing.T) {
+	got := ServerListAddressesFromSchemaValues(
+		[]interface{}{"ec2-user@10.0.0.5"},
+		[]interface{}{map[string]interface{}{"id": "a", "host": "10.0.0.6", "port": 0}, map[string]interface{}{"id": "b", "host": "10.0.0.7", "port": 2200}},
+	)
+	want := "10.0.0.5:22,10.0.0.6:22,10.0.0.7:2200"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("got %v, want %s", got, want)
+	}
+}

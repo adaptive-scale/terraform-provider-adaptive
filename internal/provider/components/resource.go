@@ -856,6 +856,10 @@ func ResourceAdaptiveResourceRead(ctx context.Context, d *schema.ResourceData, m
 func ResourceAdaptiveResourceUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	client := m.(*adaptive.Client)
 	resourceID := d.Id()
+	// On error the SDK would otherwise save the planned values to state, so a
+	// refused or failed update would look applied and the next plan would be
+	// empty. Keep the prior state until the update succeeds.
+	d.Partial(true)
 
 	iType := d.Get("type").(string)
 	if !isValidIntegrationType(iType) {
@@ -903,6 +907,12 @@ func ResourceAdaptiveResourceUpdate(ctx context.Context, d *schema.ResourceData,
 		if err != nil {
 			return diag.FromErr(err)
 		}
+		oldHosts, _ := d.GetChange("hosts")
+		oldTargets, _ := d.GetChange("ssh_targets")
+		previous := integrations.ServerListAddressesFromSchemaValues(oldHosts, oldTargets)
+		if err := integrations.CheckServerListUnmanagedServers(config, state.Configuration, previous); err != nil {
+			return diag.FromErr(err)
+		}
 		expectedConfig = &state.ExpectedConfig
 	}
 
@@ -911,6 +921,7 @@ func ResourceAdaptiveResourceUpdate(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(err)
 	}
 
+	d.Partial(false)
 	d.Set("last_updated", time.Now())
 	return ResourceAdaptiveResourceRead(ctx, d, m)
 }

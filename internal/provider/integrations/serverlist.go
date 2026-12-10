@@ -3,6 +3,7 @@ package integrations
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
@@ -134,6 +135,130 @@ func stringList(d *schema.ResourceData, key string) []string {
 	return out
 }
 
+// CheckServerListUnmanagedServers refuses an update that would remove a server
+// added outside Terraform (for example by an IP manager in the Adaptive UI).
+// The provider has no refresh, so such a server never shows up in a plan and
+// the wholesale update would silently drop it. A server that Terraform applied
+// before (previous) and HCL no longer lists is an intended removal.
+func CheckServerListUnmanagedServers(desired []byte, current map[string]interface{}, previous []string) error {
+	var desiredCfg map[string]interface{}
+	if err := yaml.Unmarshal(desired, &desiredCfg); err != nil {
+		return err
+	}
+	desiredTargets, err := serverListTargetList(desiredCfg["targets"])
+	if err != nil {
+		return err
+	}
+	currentTargets, err := serverListTargetList(current["targets"])
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, a := range append(ServerListAddresses(desiredCfg["hosts"], desiredTargets), previous...) {
+		known[a] = true
+	}
+	var unmanaged []string
+	for _, a := range ServerListAddresses(current["hosts"], currentTargets) {
+		if !known[a] {
+			unmanaged = append(unmanaged, a)
+		}
+	}
+	if len(unmanaged) > 0 {
+		return fmt.Errorf("refusing to update server group: it has servers that are not in Terraform (%s), probably added in the Adaptive UI, and the update would remove them. Add them to `ssh_targets` (or `hosts`), or remove them in the Adaptive UI first", strings.Join(unmanaged, ", "))
+	}
+	return nil
+}
+
+// ServerListAddressesFromSchemaValues returns the addresses for raw `hosts`
+// and `ssh_targets` values as stored in Terraform state.
+func ServerListAddressesFromSchemaValues(hosts, targets interface{}) []string {
+	var lines []string
+	if list, ok := hosts.([]interface{}); ok {
+		for _, h := range list {
+			if s, ok := h.(string); ok {
+				lines = append(lines, s)
+			}
+		}
+	}
+	list, _ := targets.([]interface{})
+	return ServerListAddresses(strings.Join(lines, "\n"), list)
+}
+
+// serverListTargetList accepts targets as the backend stores them (a YAML
+// string) or as an already decoded list.
+func serverListTargetList(v interface{}) ([]interface{}, error) {
+	switch t := v.(type) {
+	case nil:
+		return nil, nil
+	case []interface{}:
+		return t, nil
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil, nil
+		}
+		var list []interface{}
+		if err := yaml.Unmarshal([]byte(t), &list); err != nil {
+			return nil, fmt.Errorf("refusing to update server group: could not parse its current targets: %w", err)
+		}
+		return list, nil
+	}
+	return nil, fmt.Errorf("refusing to update server group: unexpected targets format %T", v)
+}
+
+func stringKeyed(v interface{}) map[string]interface{} {
+	switch m := v.(type) {
+	case map[string]interface{}:
+		return m
+	case map[interface{}]interface{}:
+		out := make(map[string]interface{}, len(m))
+		for k, val := range m {
+			out[fmt.Sprint(k)] = val
+		}
+		return out
+	}
+	return nil
+}
+
+// ServerListAddresses returns normalized host:port addresses for a group's
+// hosts (newline or comma separated, optional user@ and :port) and targets,
+// matching how the Adaptive backend lists a group's servers.
+func ServerListAddresses(hosts interface{}, targets []interface{}) []string {
+	var out []string
+	add := func(host, port string) {
+		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if host == "" {
+			return
+		}
+		if port == "" || port == "0" {
+			port = "22"
+		}
+		out = append(out, net.JoinHostPort(host, port))
+	}
+	if s, ok := hosts.(string); ok {
+		for _, line := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == ',' }) {
+			line = strings.TrimSpace(line)
+			if at := strings.LastIndexByte(line, '@'); at >= 0 {
+				line = line[at+1:]
+			}
+			if h, p, err := net.SplitHostPort(line); err == nil {
+				add(h, p)
+			} else {
+				add(strings.Trim(line, "[]"), "")
+			}
+		}
+	}
+	for _, t := range targets {
+		m := stringKeyed(t)
+		host, _ := m["host"].(string)
+		port := ""
+		if m["port"] != nil {
+			port = fmt.Sprint(m["port"])
+		}
+		add(host, port)
+	}
+	return out
+}
+
 // serverListUIOwnedKeys are configuration keys the Adaptive UI manages on a
 // server group. Terraform does not model them (except users/teams, which HCL
 // may own), so an update must carry them over or it would wipe them.
@@ -190,11 +315,14 @@ func MergeServerListUIOwnedKeys(desired []byte, current map[string]interface{}, 
 	}
 	// HCL replaces `targets` wholesale and cannot express per-target access,
 	// so an update would silently drop access granted on a single target.
-	if targets, ok := current["targets"].([]interface{}); ok {
-		for _, t := range targets {
-			if m, ok := t.(map[string]interface{}); ok && (m["users"] != nil || m["teams"] != nil || m["denyAll"] == true) {
-				return nil, errors.New("refusing to update server group: a target has its own users, teams or deny-all setting, which Terraform cannot carry over and would remove. Move that access to the group-level `users`/`teams`, or manage this group in the Adaptive UI")
-			}
+	// The read API returns targets as the stored YAML string.
+	currentTargets, err := serverListTargetList(current["targets"])
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range currentTargets {
+		if m := stringKeyed(t); m != nil && (m["users"] != nil || m["teams"] != nil || m["denyAll"] == true) {
+			return nil, errors.New("refusing to update server group: a target has its own users, teams or deny-all setting, which Terraform cannot carry over and would remove. Move that access to the group-level `users`/`teams`, or manage this group in the Adaptive UI")
 		}
 	}
 
