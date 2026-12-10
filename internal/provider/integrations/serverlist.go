@@ -188,6 +188,15 @@ func MergeServerListUIOwnedKeys(desired []byte, current map[string]interface{}, 
 			}
 		}
 	}
+	// HCL replaces `targets` wholesale and cannot express per-target access,
+	// so an update would silently drop access granted on a single target.
+	if targets, ok := current["targets"].([]interface{}); ok {
+		for _, t := range targets {
+			if m, ok := t.(map[string]interface{}); ok && (m["users"] != nil || m["teams"] != nil || m["denyAll"] == true) {
+				return nil, errors.New("refusing to update server group: a target has its own users, teams or deny-all setting, which Terraform cannot carry over and would remove. Move that access to the group-level `users`/`teams`, or manage this group in the Adaptive UI")
+			}
+		}
+	}
 
 	var out yaml.MapSlice
 	if err := yaml.Unmarshal(desired, &out); err != nil {

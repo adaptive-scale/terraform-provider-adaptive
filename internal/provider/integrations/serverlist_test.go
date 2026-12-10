@@ -206,6 +206,24 @@ func TestMergeServerListUIOwnedKeys_LegacyServerAccess(t *testing.T) {
 	}
 }
 
+func TestMergeServerListUIOwnedKeys_PerTargetAccess(t *testing.T) {
+	desired := []byte("version: \"1\"\nname: group\n")
+	for _, target := range []map[string]interface{}{
+		{"id": "web-1", "host": "10.0.0.1", "users": []interface{}{"u1"}},
+		{"id": "web-1", "host": "10.0.0.1", "teams": []interface{}{"t1"}},
+		{"id": "web-1", "host": "10.0.0.1", "denyAll": true},
+	} {
+		current := map[string]interface{}{"targets": []interface{}{target}}
+		if _, err := MergeServerListUIOwnedKeys(desired, current, nil, nil); err == nil || !strings.Contains(err.Error(), "target has its own") {
+			t.Fatalf("expected per-target access error for %v, got %v", target, err)
+		}
+	}
+	current := map[string]interface{}{"targets": []interface{}{map[string]interface{}{"id": "web-1", "host": "10.0.0.1"}}}
+	if _, err := MergeServerListUIOwnedKeys(desired, current, nil, nil); err != nil {
+		t.Fatalf("plain targets must not block: %v", err)
+	}
+}
+
 func TestMergeServerListUIOwnedKeys_RefusesToClearStoredCredentials(t *testing.T) {
 	desired := []byte("version: \"1\"\nname: group\nuser: ec2-user\nsshKey: \"\"\npassword: \"\"\n")
 	if _, err := MergeServerListUIOwnedKeys(desired, nil, []string{"sshKey"}, nil); err == nil || !strings.Contains(err.Error(), "sshKey") {
