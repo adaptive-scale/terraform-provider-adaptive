@@ -1,0 +1,207 @@
+package integrations
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"gopkg.in/yaml.v2"
+)
+
+func serverListTestSchema() map[string]*schema.Schema {
+	strList := func() *schema.Schema {
+		return &schema.Schema{Type: schema.TypeList, Optional: true, Elem: &schema.Schema{Type: schema.TypeString}}
+	}
+	return map[string]*schema.Schema{
+		"name":         {Type: schema.TypeString, Optional: true},
+		"hosts":        strList(),
+		"key":          {Type: schema.TypeString, Optional: true},
+		"password":     {Type: schema.TypeString, Optional: true},
+		"default_user": {Type: schema.TypeString, Optional: true},
+		"users":        strList(),
+		"teams":        strList(),
+		"ssh_targets": {
+			Type:     schema.TypeList,
+			Optional: true,
+			Elem: &schema.Resource{
+				Schema: map[string]*schema.Schema{
+					"id":       {Type: schema.TypeString, Required: true},
+					"name":     {Type: schema.TypeString, Optional: true},
+					"host":     {Type: schema.TypeString, Required: true},
+					"port":     {Type: schema.TypeInt, Optional: true},
+					"username": {Type: schema.TypeString, Optional: true},
+				},
+			},
+		},
+	}
+}
+
+func marshalServerList(t *testing.T, raw map[string]interface{}) (string, error) {
+	t.Helper()
+	d := schema.TestResourceDataRaw(t, serverListTestSchema(), raw)
+	cfg, err := SchemaToServerListIntegrationConfiguration(d)
+	if err != nil {
+		return "", err
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out), nil
+}
+
+func TestSchemaToServerListIntegrationConfiguration_HostsOnly(t *testing.T) {
+	got, err := marshalServerList(t, map[string]interface{}{
+		"name":         "group",
+		"hosts":        []interface{}{"10.0.0.1", "admin@10.0.0.2:2222"},
+		"default_user": "ubuntu",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "version: \"1\"\nname: group\nhosts: |-\n  10.0.0.1\n  admin@10.0.0.2:2222\nuser: ubuntu\nsshKey: \"\"\npassword: \"\"\n"
+	if got != want {
+		t.Fatalf("unexpected YAML:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSchemaToServerListIntegrationConfiguration_SSHTargets(t *testing.T) {
+	got, err := marshalServerList(t, map[string]interface{}{
+		"name":  "group",
+		"users": []interface{}{"alice@example.com"},
+		"ssh_targets": []interface{}{
+			map[string]interface{}{"id": "web-1", "name": "Web 1", "host": "10.0.0.1", "port": 2222, "username": "admin"},
+			map[string]interface{}{"id": "web-2", "host": "10.0.0.2"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Hosts   string   `yaml:"hosts"`
+		Targets string   `yaml:"targets"`
+		Users   []string `yaml:"users"`
+	}
+	if err := yaml.UnmarshalStrict([]byte(got), &map[string]interface{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal([]byte(got), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hosts != "" || strings.Contains(got, "hosts:") {
+		t.Fatalf("hosts must be omitted when ssh_targets is set:\n%s", got)
+	}
+	if len(cfg.Users) != 1 || cfg.Users[0] != "alice@example.com" {
+		t.Fatalf("users not emitted: %v", cfg.Users)
+	}
+	// The backend decodes targets with KnownFields(true) into
+	// {id,name,host,user,username,port(string),sshKey,password,users,teams,denyAll}.
+	var targets []struct {
+		ID       string `yaml:"id"`
+		Name     string `yaml:"name"`
+		Host     string `yaml:"host"`
+		Port     string `yaml:"port"`
+		Username string `yaml:"username"`
+	}
+	if err := yaml.UnmarshalStrict([]byte(cfg.Targets), &targets); err != nil {
+		t.Fatalf("targets YAML does not match backend shape: %v\n%s", err, cfg.Targets)
+	}
+	if len(targets) != 2 || targets[0].Port != "2222" || targets[0].Username != "admin" || targets[0].Name != "Web 1" {
+		t.Fatalf("unexpected first target: %+v", targets)
+	}
+	if targets[1].Port != "" || strings.Contains(cfg.Targets, "port: \"0\"") {
+		t.Fatalf("unset port must be omitted: %s", cfg.Targets)
+	}
+	if !strings.Contains(cfg.Targets, "port: \"2222\"") {
+		t.Fatalf("port must be a YAML string: %s", cfg.Targets)
+	}
+}
+
+func TestSchemaToServerListIntegrationConfiguration_HostsAndTargets(t *testing.T) {
+	_, err := marshalServerList(t, map[string]interface{}{
+		"hosts":       []interface{}{"10.0.0.1"},
+		"ssh_targets": []interface{}{map[string]interface{}{"id": "a", "host": "10.0.0.2"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("expected hosts+ssh_targets error, got %v", err)
+	}
+}
+
+func TestSchemaToServerListIntegrationConfiguration_DuplicateTargetID(t *testing.T) {
+	_, err := marshalServerList(t, map[string]interface{}{
+		"ssh_targets": []interface{}{
+			map[string]interface{}{"id": "a", "host": "10.0.0.1"},
+			map[string]interface{}{"id": "a", "host": "10.0.0.2"},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("expected duplicate id error, got %v", err)
+	}
+}
+
+func TestMergeServerListUIOwnedKeys_CarriesOverUnredacted(t *testing.T) {
+	desired := []byte("version: \"1\"\nname: group\ntargets: |\n  - id: a\n    host: 10.0.0.1\nusers:\n- hcl@example.com\n")
+	current := map[string]interface{}{
+		"users":       []interface{}{"ui@example.com"},
+		"teams":       []interface{}{"ops"},
+		"ipManagers":  []interface{}{"m@example.com"},
+		"hostAliases": "web: 10.0.0.1",
+		"hosts":       "10.0.0.1",
+	}
+	out, err := MergeServerListUIOwnedKeys(desired, current, nil, map[string]bool{"users": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]interface{}
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if u := got["users"].([]interface{}); len(u) != 1 || u[0] != "hcl@example.com" {
+		t.Fatalf("HCL-owned users must win: %v", got["users"])
+	}
+	if tm := got["teams"].([]interface{}); len(tm) != 1 || tm[0] != "ops" {
+		t.Fatalf("teams not carried over: %v", got["teams"])
+	}
+	if got["ipManagers"] == nil || got["hostAliases"] != "web: 10.0.0.1" {
+		t.Fatalf("UI keys not carried over: %v", got)
+	}
+	if _, ok := got["hosts"]; ok {
+		t.Fatal("legacy hosts must not be carried over")
+	}
+	if !strings.HasPrefix(string(out), "version:") {
+		t.Fatalf("desired key order should be preserved:\n%s", out)
+	}
+}
+
+func TestMergeServerListUIOwnedKeys_RedactedFailsClosed(t *testing.T) {
+	desired := []byte("version: \"1\"\nname: group\n")
+	current := map[string]interface{}{"users": []interface{}{""}, "teams": []interface{}{""}}
+	redacted := []string{"teams[0]", "users[0]"}
+
+	_, err := MergeServerListUIOwnedKeys(desired, current, redacted, nil)
+	if err == nil || !strings.Contains(err.Error(), "users, teams") || !strings.Contains(err.Error(), "upgrade Adaptive") {
+		t.Fatalf("expected fail-closed error naming keys, got %v", err)
+	}
+
+	// Keys owned by HCL replace the stored value, so their redaction is harmless.
+	if _, err := MergeServerListUIOwnedKeys(desired, current, redacted, map[string]bool{"users": true, "teams": true}); err != nil {
+		t.Fatalf("HCL-owned redacted keys must not block: %v", err)
+	}
+}
+
+func TestMergeServerListUIOwnedKeys_LegacyServerAccess(t *testing.T) {
+	desired := []byte("version: \"1\"\nname: group\n")
+	current := map[string]interface{}{
+		"servers": []interface{}{map[string]interface{}{"host": "10.0.0.1", "denyAll": true}},
+	}
+	if _, err := MergeServerListUIOwnedKeys(desired, current, nil, nil); err == nil || !strings.Contains(err.Error(), "per-server access") {
+		t.Fatalf("expected legacy per-server access error, got %v", err)
+	}
+	if _, err := MergeServerListUIOwnedKeys(desired, nil, []string{"servers[0].users[0]"}, nil); err == nil || !strings.Contains(err.Error(), "servers") {
+		t.Fatalf("expected redacted servers error, got %v", err)
+	}
+	current = map[string]interface{}{"servers": []interface{}{map[string]interface{}{"host": "10.0.0.1"}}}
+	if _, err := MergeServerListUIOwnedKeys(desired, current, nil, nil); err != nil {
+		t.Fatalf("plain legacy servers must not block: %v", err)
+	}
+}
