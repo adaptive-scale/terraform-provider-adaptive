@@ -252,39 +252,84 @@ func TestMergeServerListUIOwnedKeys_PerTargetAccessFromYAMLString(t *testing.T) 
 }
 
 func TestCheckServerListUnmanagedServers(t *testing.T) {
-	desired := []byte("version: \"1\"\ntargets: |\n  - id: web-1\n    host: 10.0.0.1\n    port: \"2222\"\n")
+	none := ServerListDestinations{}
+	desired := []byte("version: \"1\"\nuser: ubuntu\ntargets: |\n  - id: web-1\n    host: 10.0.0.1\n    port: \"2222\"\n")
 	stored := "- id: web-1\n  host: 10.0.0.1\n  port: \"2222\"\n"
 	withExtra := stored + "- host: 10.9.9.9\n  port: \"22\"\n"
+	cur := func(targets string) map[string]interface{} {
+		return map[string]interface{}{"user": "ubuntu", "targets": targets}
+	}
 
-	if err := CheckServerListUnmanagedServers(desired, map[string]interface{}{"targets": stored}, nil); err != nil {
+	if err := CheckServerListUnmanagedServers(desired, cur(stored), none); err != nil {
 		t.Fatalf("matching servers must not block: %v", err)
 	}
-	err := CheckServerListUnmanagedServers(desired, map[string]interface{}{"targets": withExtra}, nil)
+	err := CheckServerListUnmanagedServers(desired, cur(withExtra), none)
 	if err == nil || !strings.Contains(err.Error(), "10.9.9.9:22") {
 		t.Fatalf("expected unmanaged server error, got %v", err)
 	}
 	// A server Terraform applied before and HCL dropped is an intended removal.
-	if err := CheckServerListUnmanagedServers(desired, map[string]interface{}{"targets": withExtra}, []string{"10.9.9.9:22"}); err != nil {
+	prev := ServerListDestinationsFromSchemaValues(nil, []interface{}{map[string]interface{}{"id": "", "host": "10.9.9.9", "port": 0, "username": ""}}, "ubuntu")
+	if err := CheckServerListUnmanagedServers(desired, cur(withExtra), prev); err != nil {
 		t.Fatalf("removing a previously applied server must be allowed: %v", err)
 	}
 	// Converting legacy hosts to targets: user@host:port and bare hosts match.
-	legacy := map[string]interface{}{"hosts": "ubuntu@10.0.0.1:2222\n"}
-	if err := CheckServerListUnmanagedServers(desired, legacy, nil); err != nil {
+	legacy := map[string]interface{}{"user": "ubuntu", "hosts": "ubuntu@10.0.0.1:2222\n"}
+	if err := CheckServerListUnmanagedServers(desired, legacy, none); err != nil {
 		t.Fatalf("converted host must match its target: %v", err)
 	}
-	legacy = map[string]interface{}{"hosts": "10.0.0.1:2222, Web.Example.com"}
-	if err := CheckServerListUnmanagedServers(desired, legacy, nil); err == nil || !strings.Contains(err.Error(), "web.example.com:22") {
+	legacy = map[string]interface{}{"user": "ubuntu", "hosts": "10.0.0.1:2222, Web.Example.com"}
+	if err := CheckServerListUnmanagedServers(desired, legacy, none); err == nil || !strings.Contains(err.Error(), "web.example.com:22") {
 		t.Fatalf("expected unmanaged legacy host error, got %v", err)
+	}
+	// The same host with a different login is a different destination.
+	legacy = map[string]interface{}{"user": "ubuntu", "hosts": "ubuntu@10.0.0.1:2222\nadmin@10.0.0.1:2222"}
+	if err := CheckServerListUnmanagedServers(desired, legacy, none); err == nil || !strings.Contains(err.Error(), "admin@10.0.0.1:2222") {
+		t.Fatalf("expected the second login on the same host to block, got %v", err)
 	}
 }
 
-func TestServerListAddressesFromSchemaValues(t *testing.T) {
-	got := ServerListAddressesFromSchemaValues(
-		[]interface{}{"ec2-user@10.0.0.5"},
-		[]interface{}{map[string]interface{}{"id": "a", "host": "10.0.0.6", "port": 0}, map[string]interface{}{"id": "b", "host": "10.0.0.7", "port": 2200}},
+// Review regression: renaming a Terraform-owned target must not drop a
+// sibling target added outside Terraform on the same host and port.
+func TestCheckServerListUnmanagedServers_SiblingOnSameAddress(t *testing.T) {
+	stored := "- id: first\n  name: First\n  host: 10.0.0.1\n  port: \"22\"\n  username: primary\n" +
+		"- id: outside-sibling\n  host: 10.0.0.1\n  port: \"22\"\n  username: sibling\n"
+	current := map[string]interface{}{"user": "ec2-user", "targets": stored}
+	prev := ServerListDestinationsFromSchemaValues(nil, []interface{}{
+		map[string]interface{}{"id": "first", "name": "First", "host": "10.0.0.1", "port": 22, "username": "primary"},
+	}, "ec2-user")
+	renamed := []byte("version: \"1\"\nuser: ec2-user\ntargets: |\n  - id: first\n    name: First (renamed)\n    host: 10.0.0.1\n    port: \"22\"\n    username: primary\n")
+	err := CheckServerListUnmanagedServers(renamed, current, prev)
+	if err == nil || !strings.Contains(err.Error(), `"outside-sibling"`) {
+		t.Fatalf("expected refusal naming the outside sibling, got %v", err)
+	}
+	// Same login as the Terraform target still counts as a separate target.
+	current["targets"] = strings.Replace(stored, "username: sibling", "username: primary", 1)
+	if err := CheckServerListUnmanagedServers(renamed, current, prev); err == nil {
+		t.Fatal("expected refusal for an outside target with the same login, host and port")
+	}
+	// Removing a Terraform-owned target from HCL still succeeds.
+	current["targets"] = stored
+	prevBoth := ServerListDestinationsFromSchemaValues(nil, []interface{}{
+		map[string]interface{}{"id": "first", "host": "10.0.0.1", "port": 22, "username": "primary"},
+		map[string]interface{}{"id": "outside-sibling", "host": "10.0.0.1", "port": 22, "username": "sibling"},
+	}, "ec2-user")
+	if err := CheckServerListUnmanagedServers(renamed, current, prevBoth); err != nil {
+		t.Fatalf("removing a Terraform-owned target must be allowed: %v", err)
+	}
+}
+
+func TestServerListDestinationsFromSchemaValues(t *testing.T) {
+	got := ServerListDestinationsFromSchemaValues(
+		[]interface{}{"ec2-user@10.0.0.5", "10.0.0.8"},
+		[]interface{}{map[string]interface{}{"id": "a", "host": "10.0.0.6", "port": 0, "username": ""}, map[string]interface{}{"id": "b", "host": "10.0.0.7", "port": 2200, "username": "ops"}},
+		"ubuntu",
 	)
-	want := "10.0.0.5:22,10.0.0.6:22,10.0.0.7:2200"
-	if strings.Join(got, ",") != want {
-		t.Fatalf("got %v, want %s", got, want)
+	for _, want := range []string{"ec2-user@10.0.0.5:22", "ubuntu@10.0.0.8:22", "ubuntu@10.0.0.6:22", "ops@10.0.0.7:2200"} {
+		if !got.Addrs[want] {
+			t.Fatalf("missing %s in %v", want, got.Addrs)
+		}
+	}
+	if !got.IDs["a"] || !got.IDs["b"] || len(got.IDs) != 2 {
+		t.Fatalf("unexpected ids %v", got.IDs)
 	}
 }

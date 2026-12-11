@@ -909,7 +909,8 @@ func ResourceAdaptiveResourceUpdate(ctx context.Context, d *schema.ResourceData,
 		}
 		oldHosts, _ := d.GetChange("hosts")
 		oldTargets, _ := d.GetChange("ssh_targets")
-		previous := integrations.ServerListAddressesFromSchemaValues(oldHosts, oldTargets)
+		oldUser, _ := d.GetChange("default_user")
+		previous := integrations.ServerListDestinationsFromSchemaValues(oldHosts, oldTargets, oldUser)
 		if err := integrations.CheckServerListUnmanagedServers(config, state.Configuration, previous); err != nil {
 			return diag.FromErr(err)
 		}

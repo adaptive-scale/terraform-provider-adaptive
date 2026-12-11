@@ -135,32 +135,85 @@ func stringList(d *schema.ResourceData, key string) []string {
 	return out
 }
 
-// CheckServerListUnmanagedServers refuses an update that would remove a server
-// added outside Terraform (for example by an IP manager in the Adaptive UI).
-// The provider has no refresh, so such a server never shows up in a plan and
-// the wholesale update would silently drop it. A server that Terraform applied
-// before (previous) and HCL no longer lists is an intended removal.
-func CheckServerListUnmanagedServers(desired []byte, current map[string]interface{}, previous []string) error {
+// ServerListDestinations identifies the destinations in a server group:
+// structured targets by their stable id, everything else (legacy hosts and
+// targets without an id) by effective SSH login plus host and port.
+type ServerListDestinations struct {
+	IDs   map[string]bool
+	Addrs map[string]bool
+}
+
+func newServerListDestinations() ServerListDestinations {
+	return ServerListDestinations{IDs: map[string]bool{}, Addrs: map[string]bool{}}
+}
+
+func (s ServerListDestinations) merge(o ServerListDestinations) {
+	for k := range o.IDs {
+		s.IDs[k] = true
+	}
+	for k := range o.Addrs {
+		s.Addrs[k] = true
+	}
+}
+
+// serverListDestination is one destination of a group.
+type serverListDestination struct {
+	id   string
+	addr string // login@host:port
+}
+
+// CheckServerListUnmanagedServers refuses an update that would remove a
+// destination added outside Terraform (for example by an IP manager in the
+// Adaptive UI). The provider has no refresh, so such a destination never shows
+// up in a plan and the wholesale update would silently drop it. A destination
+// Terraform applied before (previous) and HCL no longer lists is an intended
+// removal.
+func CheckServerListUnmanagedServers(desired []byte, current map[string]interface{}, previous ServerListDestinations) error {
 	var desiredCfg map[string]interface{}
 	if err := yaml.Unmarshal(desired, &desiredCfg); err != nil {
 		return err
 	}
-	desiredTargets, err := serverListTargetList(desiredCfg["targets"])
+	desiredDests, err := serverListDestinationsFromConfig(desiredCfg)
 	if err != nil {
 		return err
 	}
-	currentTargets, err := serverListTargetList(current["targets"])
+	currentDests, err := serverListDestinationsFromConfig(current)
 	if err != nil {
 		return err
 	}
-	known := map[string]bool{}
-	for _, a := range append(ServerListAddresses(desiredCfg["hosts"], desiredTargets), previous...) {
-		known[a] = true
+	known := newServerListDestinations()
+	known.merge(serverListDestinationSet(desiredDests))
+	if previous.IDs != nil {
+		known.merge(previous)
+	}
+	// Each desired destination can account for one current destination. A
+	// target is matched by id first; a target whose id is unknown (for example
+	// one the UI converted from legacy hosts, with a generated id) may still be
+	// claimed by a desired destination with the same login, host and port that
+	// no other target matched by id.
+	unclaimed := map[string]int{}
+	currentIDs := map[string]bool{}
+	for _, d := range currentDests {
+		if d.id != "" {
+			currentIDs[d.id] = true
+		}
+	}
+	for _, d := range desiredDests {
+		if d.id == "" || !currentIDs[d.id] {
+			unclaimed[d.addr]++
+		}
 	}
 	var unmanaged []string
-	for _, a := range ServerListAddresses(current["hosts"], currentTargets) {
-		if !known[a] {
-			unmanaged = append(unmanaged, a)
+	for _, d := range currentDests {
+		switch {
+		case d.id != "" && known.IDs[d.id]:
+		case unclaimed[d.addr] > 0:
+			unclaimed[d.addr]--
+		case d.id == "" && previous.Addrs[d.addr]:
+		case d.id != "":
+			unmanaged = append(unmanaged, fmt.Sprintf("target %q (%s)", d.id, d.addr))
+		default:
+			unmanaged = append(unmanaged, d.addr)
 		}
 	}
 	if len(unmanaged) > 0 {
@@ -169,9 +222,9 @@ func CheckServerListUnmanagedServers(desired []byte, current map[string]interfac
 	return nil
 }
 
-// ServerListAddressesFromSchemaValues returns the addresses for raw `hosts`
-// and `ssh_targets` values as stored in Terraform state.
-func ServerListAddressesFromSchemaValues(hosts, targets interface{}) []string {
+// ServerListDestinationsFromSchemaValues returns the destinations for raw
+// `hosts`, `ssh_targets` and `default_user` values as stored in Terraform state.
+func ServerListDestinationsFromSchemaValues(hosts, targets, defaultUser interface{}) ServerListDestinations {
 	var lines []string
 	if list, ok := hosts.([]interface{}); ok {
 		for _, h := range list {
@@ -181,7 +234,74 @@ func ServerListAddressesFromSchemaValues(hosts, targets interface{}) []string {
 		}
 	}
 	list, _ := targets.([]interface{})
-	return ServerListAddresses(strings.Join(lines, "\n"), list)
+	user, _ := defaultUser.(string)
+	return serverListDestinationSet(serverListDestinationsOf(strings.Join(lines, "\n"), list, user))
+}
+
+func serverListDestinationSet(dests []serverListDestination) ServerListDestinations {
+	out := newServerListDestinations()
+	for _, d := range dests {
+		if d.id != "" {
+			out.IDs[d.id] = true
+		}
+		out.Addrs[d.addr] = true
+	}
+	return out
+}
+
+func serverListDestinationsFromConfig(cfg map[string]interface{}) ([]serverListDestination, error) {
+	targets, err := serverListTargetList(cfg["targets"])
+	if err != nil {
+		return nil, err
+	}
+	user, _ := cfg["user"].(string)
+	return serverListDestinationsOf(cfg["hosts"], targets, user), nil
+}
+
+// serverListDestinationsOf lists a group's destinations. Hosts are newline or
+// comma separated with optional user@ and :port; a missing login falls back to
+// the group's default user, as the Adaptive backend does.
+func serverListDestinationsOf(hosts interface{}, targets []interface{}, defaultUser string) []serverListDestination {
+	var out []serverListDestination
+	add := func(id, login, host, port string) {
+		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if host == "" {
+			return
+		}
+		if port == "" || port == "0" {
+			port = "22"
+		}
+		if login == "" {
+			login = defaultUser
+		}
+		out = append(out, serverListDestination{id: id, addr: login + "@" + net.JoinHostPort(host, port)})
+	}
+	if s, ok := hosts.(string); ok {
+		for _, line := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == ',' }) {
+			line = strings.TrimSpace(line)
+			login := ""
+			if at := strings.LastIndexByte(line, '@'); at >= 0 {
+				login, line = line[:at], line[at+1:]
+			}
+			if h, p, err := net.SplitHostPort(line); err == nil {
+				add("", login, h, p)
+			} else {
+				add("", login, strings.Trim(line, "[]"), "")
+			}
+		}
+	}
+	for _, t := range targets {
+		m := stringKeyed(t)
+		id, _ := m["id"].(string)
+		host, _ := m["host"].(string)
+		login, _ := m["username"].(string)
+		port := ""
+		if m["port"] != nil {
+			port = fmt.Sprint(m["port"])
+		}
+		add(strings.TrimSpace(id), login, host, port)
+	}
+	return out
 }
 
 // serverListTargetList accepts targets as the backend stores them (a YAML
@@ -217,46 +337,6 @@ func stringKeyed(v interface{}) map[string]interface{} {
 		return out
 	}
 	return nil
-}
-
-// ServerListAddresses returns normalized host:port addresses for a group's
-// hosts (newline or comma separated, optional user@ and :port) and targets,
-// matching how the Adaptive backend lists a group's servers.
-func ServerListAddresses(hosts interface{}, targets []interface{}) []string {
-	var out []string
-	add := func(host, port string) {
-		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-		if host == "" {
-			return
-		}
-		if port == "" || port == "0" {
-			port = "22"
-		}
-		out = append(out, net.JoinHostPort(host, port))
-	}
-	if s, ok := hosts.(string); ok {
-		for _, line := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == ',' }) {
-			line = strings.TrimSpace(line)
-			if at := strings.LastIndexByte(line, '@'); at >= 0 {
-				line = line[at+1:]
-			}
-			if h, p, err := net.SplitHostPort(line); err == nil {
-				add(h, p)
-			} else {
-				add(strings.Trim(line, "[]"), "")
-			}
-		}
-	}
-	for _, t := range targets {
-		m := stringKeyed(t)
-		host, _ := m["host"].(string)
-		port := ""
-		if m["port"] != nil {
-			port = fmt.Sprint(m["port"])
-		}
-		add(host, port)
-	}
-	return out
 }
 
 // serverListUIOwnedKeys are configuration keys the Adaptive UI manages on a
