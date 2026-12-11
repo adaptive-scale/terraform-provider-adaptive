@@ -114,7 +114,7 @@ func resourceAdaptiveGoogleUpdate(ctx context.Context, d *schema.ResourceData, m
 		return diag.FromErr(fmt.Errorf("provider error, could not marshal: %w", err))
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "google", config, []string{}, "")
+	_, err = client.UpdateResource(ctx, resourceID, "google", config, []string{}, "", nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}

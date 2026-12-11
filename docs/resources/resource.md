@@ -26,6 +26,7 @@ The `adaptive_resource` resource allows you to create and manage connections to 
 | `gcp` | Google Cloud Platform |
 | `kubernetes` | Kubernetes cluster |
 | `ssh` | SSH server |
+| `serverlist` | Linux server group (multiple SSH hosts) |
 | `rdp_windows` | Windows server (single-target RDP) |
 | `adaptive_rdp` | Windows RDP fleet — multiple targets, per-target credentials, in-browser access |
 | `okta` | Okta identity provider |
@@ -247,6 +248,38 @@ resource "adaptive_resource" "rdp_fleet" {
   tags = ["windows", "production"]
 }
 ```
+
+### Linux Server Group
+
+The `serverlist` type manages a group of SSH hosts. Each `ssh_targets` block is one server; `port` defaults to 22 and `username` to `default_user`. `ssh_targets` replaces the legacy `hosts` list (setting both is an error), and is only accepted on `serverlist` resources.
+
+`users` and `teams` are optional. When set, Terraform owns the group's access list. When unset, updates keep the access settings managed in the Adaptive UI. Updates send the revision returned by the Adaptive read API, so a group changed elsewhere since the read is rejected rather than overwritten. If the Adaptive server returns UI-managed access settings redacted, the update fails rather than removing them: set them in Terraform or upgrade Adaptive.
+
+```terraform
+resource "adaptive_resource" "linux_servers" {
+  name         = "linux-servers"
+  type         = "serverlist"
+  default_user = "ubuntu"
+  key          = file("~/.ssh/id_ed25519")
+
+  ssh_targets {
+    id   = "web-1"
+    name = "Web 1"
+    host = "10.0.0.10"
+  }
+
+  ssh_targets {
+    id       = "db-1"
+    host     = "10.0.0.20"
+    port     = 2222
+    username = "admin"
+  }
+
+  teams = ["platform"]
+}
+```
+
+If someone adds a server to the group in the Adaptive UI (for example an IP manager), the next apply that changes the group stops with an error instead of silently removing it. Add that server to `ssh_targets`, or remove it in the UI, then apply again.
 
 ### Snowflake
 
@@ -598,10 +631,12 @@ resource "adaptive_resource" "postgres_with_secrets" {
 - `secret_id` (String) The AWS Secrets Manager secret ID
 - `service_account_name` (String) The service account name to use for the YugabyteDB resource
 - `shared_secret` (String) The shared secret for the integration
+- `ssh_targets` (Block List) List of SSH targets for a serverlist (Linux server group) resource. Replaces `hosts`; setting both is an error. Rejected on any other resource type. (see [below for nested schema](#nestedblock--ssh_targets))
 - `ssl_mode` (String) The SSL mode to use when connecting to the database. Used by CockroachDB, Postgres, Mysql resources
 - `sub_system_name` (String) The sub system name for the service
 - `tags` (List of String) Optional tags
 - `targets` (Block List) List of RDP targets. Used by the adaptive_rdp resource. Each block is one Windows host with its own credentials. Rejected on any other resource type. (see [below for nested schema](#nestedblock--targets))
+- `teams` (List of String) Teams allowed to access a serverlist resource, as stored by Adaptive. When unset, the value managed in the Adaptive UI is kept.
 - `tenant_id` (String) The Azure tenant ID. Used by Azure resource.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 - `tls_cert_file` (String) The certificate file to use for the Postgres-like resources.
@@ -617,6 +652,7 @@ resource "adaptive_resource" "postgres_with_secrets" {
 - `use_rds_iam` (Boolean) Authenticate with short-lived AWS RDS IAM auth tokens instead of a stored password. The database user must be granted rds_iam, the RDS instance must have IAM authentication enabled, and `ssl_mode` cannot be `disable`. Used by Postgres resources.
 - `use_service_account` (Boolean) Whether to use service account for authentication. Used by GCP resource
 - `use_tenant` (Boolean) Whether to use tenant for Azure Active Directory authentication
+- `users` (List of String) Users allowed to access a serverlist resource, as stored by Adaptive. When unset, the value managed in the Adaptive UI is kept.
 - `username` (String) Username for the adaptive resource authentication. Used by CockroachDB, Postgres, Mysql, SSH resources
 - `version` (String) The version
 - `warehouse` (String) The Snowflake warehouse name. Used by Snowflake resource
@@ -625,6 +661,21 @@ resource "adaptive_resource" "postgres_with_secrets" {
 ### Read-Only
 
 - `id` (String) The ID of this resource.
+
+<a id="nestedblock--ssh_targets"></a>
+### Nested Schema for `ssh_targets`
+
+Required:
+
+- `host` (String) Hostname or IP of the server.
+- `id` (String) Unique identifier for the target within the group.
+
+Optional:
+
+- `name` (String) Human-friendly name for the target.
+- `port` (Number) SSH port. Defaults to 22 when unset.
+- `username` (String) SSH username for this target. Defaults to `default_user`.
+
 
 <a id="nestedblock--targets"></a>
 ### Nested Schema for `targets`

@@ -26,6 +26,7 @@ The `adaptive_resource` resource allows you to create and manage connections to 
 | `gcp` | Google Cloud Platform |
 | `kubernetes` | Kubernetes cluster |
 | `ssh` | SSH server |
+| `serverlist` | Linux server group (multiple SSH hosts) |
 | `rdp_windows` | Windows server (single-target RDP) |
 | `adaptive_rdp` | Windows RDP fleet — multiple targets, per-target credentials, in-browser access |
 | `okta` | Okta identity provider |
@@ -245,6 +246,36 @@ resource "adaptive_resource" "rdp_fleet" {
   }
 
   tags = ["windows", "production"]
+}
+```
+
+### Linux Server Group
+
+The `serverlist` type manages a group of SSH hosts. Each `ssh_targets` block is one server; `port` defaults to 22 and `username` to `default_user`. `ssh_targets` replaces the legacy `hosts` list (setting both is an error), and is only accepted on `serverlist` resources.
+
+`users` and `teams` are optional. When set, Terraform owns the group's access list. When unset, updates keep the access settings managed in the Adaptive UI. Updates send the revision returned by the Adaptive read API, so a group changed elsewhere since the read is rejected rather than overwritten. If the Adaptive server returns UI-managed access settings redacted, the update fails rather than removing them: set them in Terraform or upgrade Adaptive.
+
+```terraform
+resource "adaptive_resource" "linux_servers" {
+  name         = "linux-servers"
+  type         = "serverlist"
+  default_user = "ubuntu"
+  key          = file("~/.ssh/id_ed25519")
+
+  ssh_targets {
+    id   = "web-1"
+    name = "Web 1"
+    host = "10.0.0.10"
+  }
+
+  ssh_targets {
+    id       = "db-1"
+    host     = "10.0.0.20"
+    port     = 2222
+    username = "admin"
+  }
+
+  teams = ["platform"]
 }
 ```
 
