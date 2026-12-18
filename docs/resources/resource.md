@@ -279,7 +279,7 @@ resource "adaptive_resource" "linux_servers" {
 }
 ```
 
-If someone adds a server to the group in the Adaptive UI (for example an IP manager), the next apply that changes the group stops with an error instead of silently removing it. Add that server to `ssh_targets`, or remove it in the UI, then apply again.
+If someone adds an SSH target in the Adaptive UI, the next update stops unless you include its existing ID in `ssh_targets` or remove it in the UI. A different ID with the same login, host and port cannot replace that target. Terraform can still match legacy hosts without IDs by their SSH address.
 
 ### Snowflake
 

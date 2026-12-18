@@ -307,8 +307,13 @@ func TestCheckServerListUnmanagedServers_SiblingOnSameAddress(t *testing.T) {
 	if err := CheckServerListUnmanagedServers(renamed, current, prev); err == nil {
 		t.Fatal("expected refusal for an outside target with the same login, host and port")
 	}
-	// Removing a Terraform-owned target from HCL still succeeds.
+	// Explicitly adopting the outside target by its stored ID is allowed.
 	current["targets"] = stored
+	adopted := append(renamed, []byte("  - id: outside-sibling\n    host: 10.0.0.1\n    username: sibling\n")...)
+	if err := CheckServerListUnmanagedServers(adopted, current, prev); err != nil {
+		t.Fatalf("adopting the existing target ID must be allowed: %v", err)
+	}
+	// Removing a Terraform-owned target from HCL still succeeds.
 	prevBoth := ServerListDestinationsFromSchemaValues(nil, []interface{}{
 		map[string]interface{}{"id": "first", "host": "10.0.0.1", "port": 22, "username": "primary"},
 		map[string]interface{}{"id": "outside-sibling", "host": "10.0.0.1", "port": 22, "username": "sibling"},

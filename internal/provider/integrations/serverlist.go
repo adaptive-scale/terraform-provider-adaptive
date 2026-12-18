@@ -186,11 +186,9 @@ func CheckServerListUnmanagedServers(desired []byte, current map[string]interfac
 	if previous.IDs != nil {
 		known.merge(previous)
 	}
-	// Each desired destination can account for one current destination. A
-	// target is matched by id first; a target whose id is unknown (for example
-	// one the UI converted from legacy hosts, with a generated id) may still be
-	// claimed by a desired destination with the same login, host and port that
-	// no other target matched by id.
+	// Only destinations without an ID can be matched by address. Reserve
+	// desired targets already matched by ID so they cannot also account for
+	// a legacy host at the same address.
 	unclaimed := map[string]int{}
 	currentIDs := map[string]bool{}
 	for _, d := range currentDests {
@@ -206,18 +204,18 @@ func CheckServerListUnmanagedServers(desired []byte, current map[string]interfac
 	var unmanaged []string
 	for _, d := range currentDests {
 		switch {
-		case d.id != "" && known.IDs[d.id]:
+		case d.id != "":
+			if !known.IDs[d.id] {
+				unmanaged = append(unmanaged, fmt.Sprintf("target %q (%s)", d.id, d.addr))
+			}
 		case unclaimed[d.addr] > 0:
 			unclaimed[d.addr]--
-		case d.id == "" && previous.Addrs[d.addr]:
-		case d.id != "":
-			unmanaged = append(unmanaged, fmt.Sprintf("target %q (%s)", d.id, d.addr))
-		default:
+		case !previous.Addrs[d.addr]:
 			unmanaged = append(unmanaged, d.addr)
 		}
 	}
 	if len(unmanaged) > 0 {
-		return fmt.Errorf("refusing to update server group: it has servers that are not in Terraform (%s), probably added in the Adaptive UI, and the update would remove them. Add them to `ssh_targets` (or `hosts`), or remove them in the Adaptive UI first", strings.Join(unmanaged, ", "))
+		return fmt.Errorf("refusing to update server group: it has servers that are not in Terraform (%s), probably added in the Adaptive UI, and the update would remove them. Add targets to `ssh_targets` using their existing IDs, include legacy hosts in `hosts`, or remove them in the Adaptive UI first", strings.Join(unmanaged, ", "))
 	}
 	return nil
 }

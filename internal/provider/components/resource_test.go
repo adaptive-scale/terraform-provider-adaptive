@@ -1,9 +1,12 @@
 package components
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	adaptive "github.com/adaptive-scale/terraform-provider-adaptive/internal/terraform-client"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"gopkg.in/yaml.v2"
 )
@@ -181,5 +184,41 @@ func TestSchemaToResourceIntegrationConfiguration_AdaptiveRDPTargetsAccepted(t *
 
 	if _, err := schemaToResourceIntegrationConfiguration(d, "adaptive_rdp"); err != nil {
 		t.Fatalf("unexpected error for adaptive_rdp with targets: %v", err)
+	}
+}
+
+// A planned addition at the same SSH address must not replace a target
+// added in the UI after Terraform last applied the group.
+func TestServerListUpdateRefusesDifferentIDAtSameAddress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/terraform/resource/read/group" {
+			t.Errorf("unexpected request %s %s: update must leave both stored targets intact", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"expectedConfig": "cmV2",
+			"configuration": {
+				"user": "ubuntu",
+				"targets": "- id: first\n  host: web.example.com\n- id: outside-sibling\n  host: db.example.com\n  username: ubuntu\n  port: '22'\n"
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	d := schema.TestResourceDataRaw(t, ResourceAdaptiveResource().Schema, map[string]interface{}{
+		"name":         "linux",
+		"type":         "serverlist",
+		"default_user": "ubuntu",
+		"ssh_targets": []interface{}{
+			map[string]interface{}{"id": "first", "host": "web.example.com"},
+			map[string]interface{}{"id": "new-target", "host": "db.example.com"},
+		},
+	})
+	d.SetId("group")
+	diags := ResourceAdaptiveResourceUpdate(t.Context(), d, adaptive.NewClient("", srv.URL))
+	if !diags.HasError() || !strings.Contains(diags[0].Summary, "outside-sibling") {
+		t.Fatalf("expected refusal naming the existing target, got %+v", diags)
 	}
 }
