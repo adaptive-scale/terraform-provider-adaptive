@@ -134,7 +134,7 @@ func resourceAdaptiveMySQLAWSUpdate(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(err)
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "mysql", config, userTags, defaultCluster)
+	_, err = client.UpdateResource(ctx, resourceID, "mysql", config, userTags, defaultCluster, nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}

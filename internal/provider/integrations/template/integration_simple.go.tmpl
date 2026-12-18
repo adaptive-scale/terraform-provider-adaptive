@@ -99,7 +99,7 @@ func resourceAdaptive{{.IntegrationName}}Update(ctx context.Context, d *schema.R
 		return diag.FromErr(fmt.Errorf("provider error, could not marshal: %w", err))
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "{{.ResourceType}}", config, []string{}, "")
+	_, err = client.UpdateResource(ctx, resourceID, "{{.ResourceType}}", config, []string{}, "", nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}
