@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"golang.org/x/exp/slices"
 	"gopkg.in/yaml.v2"
 )
@@ -613,12 +614,66 @@ func ResourceAdaptiveResource() *schema.Resource {
 					},
 				},
 			},
+			"ssh_targets": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				Description: "List of SSH targets for a serverlist (Linux server group) resource. Replaces `hosts`; setting both is an error. Rejected on any other resource type.",
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"id": {
+							Type:        schema.TypeString,
+							Required:    true,
+							Description: "Unique identifier for the target within the group.",
+						},
+						"name": {
+							Type:        schema.TypeString,
+							Optional:    true,
+							Description: "Human-friendly name for the target.",
+						},
+						"host": {
+							Type:        schema.TypeString,
+							Required:    true,
+							Description: "Hostname or IP of the server.",
+						},
+						"port": {
+							Type:         schema.TypeInt,
+							Optional:     true,
+							ValidateFunc: validation.IsPortNumber,
+							Description:  "SSH port. Defaults to 22 when unset.",
+						},
+						"username": {
+							Type:        schema.TypeString,
+							Optional:    true,
+							Description: "SSH username for this target. Defaults to `default_user`.",
+						},
+					},
+				},
+			},
+			"users": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				Elem:        &schema.Schema{Type: schema.TypeString},
+				Description: "Users allowed to access a serverlist resource, as stored by Adaptive. When unset, the value managed in the Adaptive UI is kept.",
+			},
+			"teams": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				Elem:        &schema.Schema{Type: schema.TypeString},
+				Description: "Teams allowed to access a serverlist resource, as stored by Adaptive. When unset, the value managed in the Adaptive UI is kept.",
+			},
 		},
 	}
 }
 
 // Returns a YAML marshallable struct for the integration configuration
 func schemaToResourceIntegrationConfiguration(d *schema.ResourceData, intType string) (any, error) {
+	if intType != "serverlist" {
+		for _, key := range []string{"ssh_targets", "users", "teams"} {
+			if _, ok := d.GetOk(key); ok {
+				return nil, fmt.Errorf("`%s` is only supported by resources of type \"serverlist\", not %q", key, intType)
+			}
+		}
+	}
 	// The provider shares one flat schema across all integration types, so a
 	// `targets` block on any other type would be accepted and then silently
 	// ignored. Reject it so the config can't drift from what actually runs.
@@ -801,6 +856,10 @@ func ResourceAdaptiveResourceRead(ctx context.Context, d *schema.ResourceData, m
 func ResourceAdaptiveResourceUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	client := m.(*adaptive.Client)
 	resourceID := d.Id()
+	// On error the SDK would otherwise save the planned values to state, so a
+	// refused or failed update would look applied and the next plan would be
+	// empty. Keep the prior state until the update succeeds.
+	d.Partial(true)
 
 	iType := d.Get("type").(string)
 	if !isValidIntegrationType(iType) {
@@ -831,11 +890,39 @@ func ResourceAdaptiveResourceUpdate(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(err)
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, iType, config, userTags, defaultCluster)
+	var expectedConfig *string
+	if iType == "serverlist" {
+		// Server groups reject revisionless config changes (409), and the update
+		// replaces the whole blob, so pin the current revision and keep the
+		// access settings managed in the Adaptive UI.
+		state, err := client.GetResourceState(ctx, resourceID)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		hclOwned := map[string]bool{}
+		for _, key := range []string{"users", "teams"} {
+			_, hclOwned[key] = d.GetOk(key)
+		}
+		config, err = integrations.MergeServerListUIOwnedKeys(config, state.Configuration, state.RedactedKeys, hclOwned)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		oldHosts, _ := d.GetChange("hosts")
+		oldTargets, _ := d.GetChange("ssh_targets")
+		oldUser, _ := d.GetChange("default_user")
+		previous := integrations.ServerListDestinationsFromSchemaValues(oldHosts, oldTargets, oldUser)
+		if err := integrations.CheckServerListUnmanagedServers(config, state.Configuration, previous); err != nil {
+			return diag.FromErr(err)
+		}
+		expectedConfig = &state.ExpectedConfig
+	}
+
+	_, err = client.UpdateResource(ctx, resourceID, iType, config, userTags, defaultCluster, expectedConfig)
 	if err != nil {
 		return diag.FromErr(err)
 	}
 
+	d.Partial(false)
 	d.Set("last_updated", time.Now())
 	return ResourceAdaptiveResourceRead(ctx, d, m)
 }

@@ -161,6 +161,7 @@ func (c *Client) UpdateResource(
 	yamlRConfig []byte,
 	tags []string,
 	defaultCluster string,
+	expectedConfig *string,
 ) (*UpdateResourceResponse, error) {
 	tflog.Debug(ctx, "UpdateResource called", map[string]interface{}{
 		"resource_id": resourceID,
@@ -171,6 +172,7 @@ func (c *Client) UpdateResource(
 		Configuration:   string(yamlRConfig),
 		UserTags:        tags,
 		DefaultCluster:  defaultCluster,
+		ExpectedConfig:  expectedConfig,
 	}
 
 	payloadBuf := bytes.NewBuffer([]byte{})
@@ -200,6 +202,9 @@ func (c *Client) UpdateResource(
 		})
 		return nil, err
 	}
+	if response.StatusCode == http.StatusConflict {
+		return nil, fmt.Errorf("resource %s was changed outside Terraform since it was read; run terraform apply again", resourceID)
+	}
 	if response.StatusCode != 200 {
 		tflog.Error(ctx, "Failed to update resource", map[string]interface{}{
 			"resource_id": resourceID,
@@ -220,6 +225,29 @@ func (c *Client) UpdateResource(
 		"resource_id": resourceID,
 	})
 	return &updateResourceResponse, nil
+}
+
+// GetResourceState reads a resource's redacted configuration and revision
+// token from the Terraform read API.
+func (c *Client) GetResourceState(ctx context.Context, resourceID string) (*ResourceState, error) {
+	request, err := http.NewRequest("GET", fmt.Sprintf("%s/read/%s", c.resourceAPI(), resourceID), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.do(ctx, request)
+	if err != nil {
+		return nil, fmt.Errorf("failed to request adaptive api. err %w", err)
+	}
+	defer response.Body.Close()
+	// Released servers answer 200; older ones answered 202.
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusAccepted {
+		return nil, fmt.Errorf("error reading resource %s: status %d", resourceID, response.StatusCode)
+	}
+	var state ResourceState
+	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {
+		return nil, fmt.Errorf("failed to decode response body. err %w", err)
+	}
+	return &state, nil
 }
 
 func (c *Client) DeleteResource(ctx context.Context, resourceID, resourceName string) (bool, error) {

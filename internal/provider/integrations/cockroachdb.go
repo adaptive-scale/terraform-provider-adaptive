@@ -165,7 +165,7 @@ func resourceAdaptiveCockroachDBUpdate(ctx context.Context, d *schema.ResourceDa
 		return diag.FromErr(fmt.Errorf("provider error, could not marshal: %w", err))
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "cockroachdb", config, []string{}, "")
+	_, err = client.UpdateResource(ctx, resourceID, "cockroachdb", config, []string{}, "", nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}

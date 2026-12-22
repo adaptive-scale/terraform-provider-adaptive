@@ -113,7 +113,7 @@ func resourceAdaptiveAWSUpdate(ctx context.Context, d *schema.ResourceData, m in
 		return diag.FromErr(fmt.Errorf("provider error, could not marshal: %w", err))
 	}
 
-	_, err = client.UpdateResource(ctx, resourceID, "aws", config, []string{}, "")
+	_, err = client.UpdateResource(ctx, resourceID, "aws", config, []string{}, "", nil)
 	if err != nil {
 		return diag.FromErr(err)
 	}
