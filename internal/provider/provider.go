@@ -59,6 +59,7 @@ func New(version string) func() *schema.Provider {
 				"adaptive_resource":         components.ResourceAdaptiveResource(),
 				"adaptive_authorization":    components.ResourceAdaptiveAuthorization(),
 				"adaptive_group":            components.ResourceAdaptiveTeam(),
+				"adaptive_sso_sync":         components.ResourceAdaptiveSSOSync(),
 				"adaptive_script":           components.ResourceAdaptiveScript(),
 				"adaptive_schedule":         components.ResourceAdaptiveSchedule(),
 				"adaptive_msteams_workflow": integrations.ResourceAdaptiveMSTeamsWorkflow(),

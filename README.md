@@ -94,14 +94,13 @@ See the [examples directory](examples/) for configuration examples of each integ
 
 ## Resources
 
-The provider includes 5 resource types:
-
 | Resource | Description |
 |----------|-------------|
 | `adaptive_resource` | Connection to external services (databases, cloud platforms, etc.) |
 | `adaptive_endpoint` | Secure access point with TTL, JIT, and user assignments |
 | `adaptive_authorization` | Permission policy for fine-grained access control |
 | `adaptive_group` | User and endpoint organization for access management |
+| [`adaptive_sso_sync`](docs/resources/sso_sync.md) | Directory sync schedules, roles and group selections for existing SSO integrations |
 | `adaptive_script` | Command execution on endpoints |
 
 ## Documentation
