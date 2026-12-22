@@ -65,22 +65,22 @@ func TestTryReadingServiceToken(t *testing.T) {
 			inputToken: `{
 				"deployments": {
 					"": {
-						"url": "https://env01.staging.adaptive.live",
-						"token": "V8lJjepkdhpFTuYFZj7HabVjT3s47yfralgpHExQhYgO8VAb6qxLabDHC0DbaAD5",
+						"url": "https://adaptive.example.com",
+						"token": "fake-default-deployment-token",
 						"name": "",
 						"default": true
 					},
 					"http://localhost:8080": {
 						"url": "http://localhost:8080",
-						"token": "g6qBH5lyVB7d0JJ3OKAyEU0ss9Gi8SFG5LJgDqSLVYXQlX1sUz6kiBVUWoi8j9uf",
+						"token": "fake-local-deployment-token",
 						"name": "http://localhost:8080",
 						"default": false
 					}
 				}
 			}`,
 			inputURL:      "https://app.adaptive.live",
-			expectedToken: "V8lJjepkdhpFTuYFZj7HabVjT3s47yfralgpHExQhYgO8VAb6qxLabDHC0DbaAD5",
-			expectedURL:   "https://env01.staging.adaptive.live",
+			expectedToken: "fake-default-deployment-token",
+			expectedURL:   "https://adaptive.example.com",
 			expectError:   false,
 		},
 		{
